@@ -293,161 +293,536 @@ function infoGain(p, reliability) {
   return table[Math.round(p * 1000)];
 }
 
-/* extra per-station attributes for dynamic questions */
-STATIONS.forEach(function (s) {
+/* ================= question families =================
+   No question pattern is ever repeated. Each family below is a distinct
+   kind of question (region, operator, reading, station-name shape, ...)
+   and can be asked at most once per game. Instead of enumerating single
+   values one by one ("Kanto? Kinki? Tohoku? ..." / "starts with a?
+   starts with ka? ..."), a family asks about a group of values chosen
+   so the group covers about half of the remaining probability mass:
+   one question bisects the candidates, and the next question is always
+   a different kind of question. */
+var ROWS = { "あ行": "あいうえお", "か行": "かきくけこがぎぐげご", "さ行": "さしすせそざじずぜぞ", "た行": "たちつてとだぢづでど", "な行": "なにぬねの", "は行": "はひふへほばびぶべぼぱぴぷぺぽ", "ま行": "まみむめも", "や行": "やゆよ", "ら行": "らりるれろ", "わ行": "わをん" };
+var KANA_ROW = {};
+Object.keys(ROWS).forEach(function (row) {
+  ROWS[row].split("").forEach(function (ch) { KANA_ROW[ch] = row; });
+});
+/* prefectures facing each sea (for the one sea-side question) */
+var PACIFIC_PREFS = {2:1,3:1,7:1,8:1,12:1,13:1,14:1,19:1,21:1,22:1,23:1,24:1,30:1,33:1,34:1,36:1,37:1,38:1,39:1,40:1,41:1,43:1,44:1,45:1,46:1,47:1};
+var SEAJAPAN_PREFS = {1:1,2:1,5:1,6:1,15:1,16:1,17:1,18:1,26:1,28:1,31:1,32:1,35:1,40:1,41:1,42:1,46:1};
+var INLAND_PREFS = {9:1,10:1,11:1,19:1,20:1,25:1,29:1};
+
+function uniqueChars(str) {
   var seen = {}, chars = [];
-  s.name.split("").forEach(function (ch) { if (!seen[ch]) { seen[ch] = true; chars.push(ch); } });
-  s.nameChars = chars;
+  str.split("").forEach(function (ch) { if (!seen[ch]) { seen[ch] = true; chars.push(ch); } });
+  return chars;
+}
+var nameCount = {}, cityStationCount = {}, lineStationCount = {};
+STATIONS.forEach(function (s) {
+  nameCount[s.name] = (nameCount[s.name] || 0) + 1;
+  cityStationCount[s.city] = (cityStationCount[s.city] || 0) + 1;
+  s.lines.forEach(function (l) { lineStationCount[l] = (lineStationCount[l] || 0) + 1; });
+});
+STATIONS.forEach(function (s) {
+  s.nameChars = uniqueChars(s.name);
+  s.kanaChars = uniqueChars(s.kana);
+  s.cityChars = uniqueChars(s.cityName);
+  s.lineNameChars = uniqueChars(s.lineNames.join(""));
   s.kanaFirst = s.kana.charAt(0);
   s.kanaLast = s.kana.charAt(s.kana.length - 1);
+  s.kanaSecond = s.kana.length > 1 ? s.kana.charAt(1) : null;
+  s.kanaThird = s.kana.length > 2 ? s.kana.charAt(2) : null;
+  s.kanaRow = KANA_ROW[s.kanaFirst] || "その他";
+  s.nameFirst = s.name.charAt(0);
+  s.nameLast = s.name.charAt(s.name.length - 1);
+  s.nameSecond = s.name.length > 1 ? s.name.charAt(1) : null;
+  s.nameThird = s.name.length > 2 ? s.name.charAt(2) : null;
+  s.cityFirst = s.cityName.charAt(0);
+  s.citySuffix = s.cityName.charAt(s.cityName.length - 1);
   s.latBin = Math.floor((s.lat - 20) / 0.25);
   s.lngBin = Math.floor((s.lng - 120) / 0.25);
+  var cityBase = s.cityName.replace(/[市区町村]$/, "");
+  s.nameHasCity = cityBase !== "" && s.name.indexOf(cityBase) >= 0;
+  s.nameEqCity = s.name === cityBase;
+  s.nameHasPref = s.name.indexOf(PREFS[s.pref - 1].replace(/[都道府県]$/, "")) >= 0;
+  s.dupName = nameCount[s.name] > 1;
+  s.cityStations = cityStationCount[s.city];
+  s.lineStations = 0;
+  s.lines.forEach(function (l) { if (lineStationCount[l] > s.lineStations) s.lineStations = lineStationCount[l]; });
+  if (/[ぁ-ん]/.test(s.name)) s.script = "ひらがな入り";
+  else if (/[ァ-ヶ]/.test(s.name)) s.script = "カタカナ入り";
+  else if (/^[一-鿿々]+$/.test(s.name)) s.script = "漢字だけ";
+  else s.script = "その他";
+  s.vehicles = [];
+  if (s.shinkansen) s.vehicles.push("新幹線");
+  if (s.subway) s.vehicles.push("地下鉄");
+  if (s.tram) s.vehicles.push("路面電車");
+  if (s.mono) s.vehicles.push("モノレール・新交通");
+  s.kanaFeats = [];
+  if (s.kana.indexOf("ん") >= 0) s.kanaFeats.push("「ん」");
+  if (s.kana.indexOf("っ") >= 0) s.kanaFeats.push("小さい「っ」");
+  if (/[ゃゅょ]/.test(s.kana)) s.kanaFeats.push("小さい「ゃ・ゅ・ょ」");
+  if (s.kana.indexOf("ー") >= 0) s.kanaFeats.push("長音「ー」");
+  if (/[がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ]/.test(s.kana)) s.kanaFeats.push("濁点・半濁点の音");
+  var forms = {};
+  s.lineNames.forEach(function (n) {
+    if (/線$/.test(n)) forms["「〇〇線」"] = true;
+    else if (/鉄道$/.test(n)) forms["「〇〇鉄道」"] = true;
+    else if (n.indexOf("ライン") >= 0) forms["「〇〇ライン」"] = true;
+    else if (n.indexOf("モノレール") >= 0) forms["モノレール"] = true;
+    else forms["その他の形の路線名"] = true;
+  });
+  s.lineForms = Object.keys(forms);
 });
 
-/* ================= fixed questions =================
-   reliability = how surely a player who knows the station can answer. */
-var FIXED = [];
-function addFixed(id, text, reliability, kind, fn) {
-  var idx = [];
-  for (var i = 0; i < N; i++) if (fn(STATIONS[i])) idx.push(i);
-  FIXED.push({ id: id, text: text, reliability: reliability, kind: kind, idx: idx, test: fn });
+/* Categorical families: one value per station. The question names a
+   group of values (at most `max`) covering about half the mass. */
+function listText(single, multi) {
+  return function (labels) {
+    return labels.length === 1 ? single(labels[0]) : multi(labels.join("・"));
+  };
 }
-REGIONS.forEach(function (r, i) {
-  addFixed("region" + i, r.name + "地方にある駅ですか？", 0.97, "region", function (s) { return s.region === i; });
-});
-addFixed("east", "北海道・東北・関東のいずれかにある駅ですか？", 0.95, "region", function (s) { return s.region <= 2; });
-addFixed("west", "近畿・中国・四国・九州・沖縄のいずれかにある駅ですか？", 0.95, "region", function (s) { return s.region >= 4; });
-addFixed("jr", "JRの路線が乗り入れている駅ですか？", 0.93, "op", function (s) { return s.isJR; });
-addFixed("jronly", "JRだけの駅ですか？（私鉄・地下鉄は乗り入れていない）", 0.88, "op", function (s) { return s.jrOnly; });
-addFixed("shinkansen", "新幹線が停まる駅ですか？", 0.94, "op", function (s) { return s.shinkansen; });
-addFixed("subway", "地下鉄が乗り入れている駅ですか？", 0.90, "op", function (s) { return s.subway; });
-addFixed("tram", "路面電車の停留場ですか？", 0.92, "op", function (s) { return s.tram; });
-addFixed("mono", "モノレールや新交通システムの駅ですか？", 0.92, "op", function (s) { return s.mono; });
-addFixed("transfer2", "2つ以上の路線が乗り入れていて、乗り換えができる駅ですか？", 0.88, "op", function (s) { return s.lines.length >= 2; });
-addFixed("transfer3", "3つ以上の路線が乗り入れている駅ですか？", 0.85, "op", function (s) { return s.lines.length >= 3; });
-addFixed("terminal", "始発・終点になる路線がある駅ですか？", 0.72, "op", function (s) { return s.terminal; });
-addFixed("citytype", "「市」にある駅ですか？（町・村・東京23区ではない）", 0.86, "city", function (s) { return /市$/.test(s.cityName); });
-addFixed("ward", "東京23区のどれかにある駅ですか？", 0.94, "city", function (s) { return s.pref === 13 && /区$/.test(s.cityName); });
-addFixed("capital", "都道府県庁がある市区町村にある駅ですか？", 0.76, "city", function (s) { return CAPITALS[s.pref - 1] === s.cityName; });
-addFixed("seirei", "政令指定都市にある駅ですか？", 0.80, "city", function (s) { return SEIREI.indexOf(s.cityName) >= 0; });
-addFixed("namelen2", "駅名は2文字以下ですか？", 0.97, "name", function (s) { return s.name.length <= 2; });
-addFixed("namelen3", "駅名はちょうど3文字ですか？", 0.97, "name", function (s) { return s.name.length === 3; });
-addFixed("namelen4", "駅名は4文字以上ですか？", 0.97, "name", function (s) { return s.name.length >= 4; });
-addFixed("kanalen3", "駅名の読みは3文字以下ですか？（例：とうきょう＝5文字）", 0.92, "name", function (s) { return s.kana.length <= 3; });
-addFixed("kanalen45", "駅名の読みは4〜5文字ですか？（例：とうきょう＝5文字）", 0.92, "name", function (s) { return s.kana.length >= 4 && s.kana.length <= 5; });
-addFixed("kanalen6", "駅名の読みは6文字以上ですか？", 0.92, "name", function (s) { return s.kana.length >= 6; });
-addFixed("hiragana", "駅名にひらがなが入っていますか？", 0.97, "name", function (s) { return /[ぁ-ん]/.test(s.name); });
-addFixed("katakana", "駅名にカタカナが入っていますか？", 0.97, "name", function (s) { return /[ァ-ヶ]/.test(s.name); });
-addFixed("kanjionly", "駅名は漢字だけですか？", 0.96, "name", function (s) { return /^[一-鿿々]+$/.test(s.name); });
-"新東西南北上下本大中小高".split("").forEach(function (ch) {
-  addFixed("start" + ch, "駅名は「" + ch + "」で始まりますか？", 0.97, "name", function (s) { return s.name.charAt(0) === ch; });
-});
-["駅前", "前", "口", "橋", "山", "川", "公園", "空港", "温泉", "大学", "町", "野", "田", "島", "港", "中央", "原", "丘"].forEach(function (suf) {
-  addFixed("end" + suf, "駅名は「" + suf + "」で終わりますか？", 0.97, "name", function (s) { return s.name.slice(-suf.length) === suf; });
-});
-var ROWS = { "あ行": "あいうえお", "か行": "かきくけこがぎぐげご", "さ行": "さしすせそざじずぜぞ", "た行": "たちつてとだぢづでど", "な行": "なにぬねの", "は行": "はひふへほばびぶべぼぱぴぷぺぽ", "ま行": "まみむめも", "や行": "やゆよ", "ら行": "らりるれろ", "わ行": "わをん" };
-Object.keys(ROWS).forEach(function (row) {
-  addFixed("row" + row, "駅名の読みは" + row + "で始まりますか？", 0.90, "kana", function (s) { return ROWS[row].indexOf(s.kanaFirst) >= 0; });
+var CAT_FAMILIES = [
+  { family: "regionSet", max: 4, rel: 0.97,
+    value: function (s) { return REGIONS[s.region].name; },
+    text: function (labels) {
+      return labels.length === 1 ? labels[0] + "地方にある駅ですか？"
+        : labels.map(function (x) { return x + "地方"; }).join("・") + "のいずれかにある駅ですか？";
+    } },
+  { family: "prefSet", max: 8, rel: 0.94,
+    value: function (s) { return PREFS[s.pref - 1]; },
+    text: listText(function (x) { return "所在地は" + x + "ですか？"; },
+                   function (x) { return "所在地は" + x + "のどれかですか？"; }) },
+  { family: "citySet", max: 6, rel: 0.90,
+    value: function (s) { return s.cityName; },
+    text: listText(function (x) { return x + "にある駅ですか？"; },
+                   function (x) { return x + "のどれかにある駅ですか？"; }) },
+  { family: "cityFirstSet", max: 8, rel: 0.90,
+    value: function (s) { return s.cityFirst; },
+    text: listText(function (x) { return "市区町村名は「" + x + "」で始まりますか？"; },
+                   function (x) { return "市区町村名は「" + x + "」のどれかで始まりますか？"; }) },
+  { family: "citySuffixSet", max: 2, rel: 0.90,
+    value: function (s) { return s.citySuffix; },
+    text: function (labels) { return "所在地の市区町村は「" + labels.join("・") + "」で終わりますか？"; } },
+  { family: "kanaRowSet", max: 5, rel: 0.90,
+    value: function (s) { return s.kanaRow; },
+    text: listText(function (x) { return "駅名の読みは" + x + "で始まりますか？"; },
+                   function (x) { return "駅名の読みは" + x + "のどれかで始まりますか？"; }) },
+  { family: "kanaLastSet", max: 8, rel: 0.90,
+    value: function (s) { return s.kanaLast; },
+    text: listText(function (x) { return "駅名の読みの最後の文字は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の読みの最後の文字は「" + x + "」のどれかですか？"; }) },
+  { family: "kanaSecondSet", max: 8, rel: 0.88,
+    value: function (s) { return s.kanaSecond; },
+    text: listText(function (x) { return "駅名の読みの2文字目は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の読みの2文字目は「" + x + "」のどれかですか？"; }) },
+  { family: "kanaThirdSet", max: 8, rel: 0.88,
+    value: function (s) { return s.kanaThird; },
+    text: listText(function (x) { return "駅名の読みの3文字目は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の読みの3文字目は「" + x + "」のどれかですか？"; }) },
+  { family: "nameFirstSet", max: 8, rel: 0.96,
+    value: function (s) { return s.nameFirst; },
+    text: listText(function (x) { return "駅名の最初の字は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の最初の字は「" + x + "」のどれかですか？"; }) },
+  { family: "nameSecondSet", max: 8, rel: 0.95,
+    value: function (s) { return s.nameSecond; },
+    text: listText(function (x) { return "駅名の2文字目は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の2文字目は「" + x + "」のどれかですか？"; }) },
+  { family: "nameThirdSet", max: 8, rel: 0.95,
+    value: function (s) { return s.nameThird; },
+    text: listText(function (x) { return "駅名の3文字目は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の3文字目は「" + x + "」のどれかですか？"; }) },
+  { family: "nameLastSet", max: 8, rel: 0.96,
+    value: function (s) { return s.nameLast; },
+    text: listText(function (x) { return "駅名の最後の字は「" + x + "」ですか？"; },
+                   function (x) { return "駅名の最後の字は「" + x + "」のどれかですか？"; }) },
+  { family: "scriptSet", max: 2, rel: 0.96,
+    value: function (s) { return s.script; },
+    text: function (labels) { return "駅名の表記は「" + labels.join("・") + "」ですか？"; } }
+];
+
+/* Multi-value families: the station may carry several values; the
+   question asks whether any of the named group applies. */
+var MULTI_FAMILIES = [
+  { family: "vehicleSet", max: 3, rel: 0.90,
+    values: function (s) { return s.vehicles; },
+    text: listText(function (x) { return x + "が乗り入れている駅ですか？"; },
+                   function (x) { return x + "のどれかが乗り入れている駅ですか？"; }) },
+  { family: "lineSet", max: 5, rel: 0.88,
+    values: function (s) { return s.lines; },
+    label: function (v) { return LINE_ROWS[v].name; },
+    text: function (labels) {
+      return labels.length === 1 ? "「" + labels[0] + "」が通っている駅ですか？"
+        : "「" + labels.join("」「") + "」のどれかが通っている駅ですか？";
+    } },
+  { family: "nameContainsSet", max: 8, rel: 0.96,
+    values: function (s) { return s.nameChars; },
+    text: listText(function (x) { return "駅名に「" + x + "」という字が入っていますか？"; },
+                   function (x) { return "駅名に「" + x + "」のどれかが入っていますか？"; }) },
+  { family: "kanaContainsSet", max: 8, rel: 0.90,
+    values: function (s) { return s.kanaChars; },
+    text: listText(function (x) { return "駅名の読みに「" + x + "」が入っていますか？"; },
+                   function (x) { return "駅名の読みに「" + x + "」のどれかが入っていますか？"; }) },
+  { family: "cityContainsSet", max: 8, rel: 0.90,
+    values: function (s) { return s.cityChars; },
+    text: listText(function (x) { return "市区町村名に「" + x + "」という字が入っていますか？"; },
+                   function (x) { return "市区町村名に「" + x + "」のどれかが入っていますか？"; }) },
+  { family: "lineNameContainsSet", max: 8, rel: 0.85,
+    values: function (s) { return s.lineNameChars; },
+    text: listText(function (x) { return "乗り入れている路線名に「" + x + "」という字が入っていますか？"; },
+                   function (x) { return "乗り入れている路線名に「" + x + "」のどれかが入っていますか？"; }) },
+  { family: "kanaFeatureSet", max: 3, rel: 0.88,
+    values: function (s) { return s.kanaFeats; },
+    text: listText(function (x) { return "駅名の読みに" + x + "が入っていますか？"; },
+                   function (x) { return "駅名の読みに" + x + "のどれかが入っていますか？"; }) },
+  { family: "lineNameFormSet", max: 2, rel: 0.82,
+    values: function (s) { return s.lineForms; },
+    text: function (labels) { return "乗り入れている路線名は" + labels.join("・") + "の形ですか？"; } }
+];
+
+/* Threshold families: one numeric attribute, threshold chosen to
+   bisect the remaining mass. Asked once, never as a series. */
+var THRESHOLD_FAMILIES = [
+  { family: "transfer", rel: 0.88, thresholds: [2, 3],
+    value: function (s) { return s.lines.length; },
+    text: function (t) { return t + "つ以上の路線が乗り入れていて、乗り換えができる駅ですか？"; } },
+  { family: "kanaLen", rel: 0.92, thresholds: [3, 4, 5, 6, 7, 8],
+    value: function (s) { return s.kana.length; },
+    text: function (t) { return "駅名の読みは" + t + "文字以上ですか？（例：とうきょう＝5文字）"; } },
+  { family: "nameLen", rel: 0.97, thresholds: [2, 3, 4, 5],
+    value: function (s) { return s.name.length; },
+    text: function (t) { return "駅名は" + t + "文字以上ですか？"; } },
+  { family: "cityLen", rel: 0.88, thresholds: [3, 4, 5],
+    value: function (s) { return s.cityName.length; },
+    text: function (t) { return "市区町村名は" + t + "文字以上ですか？（「市」なども含む）"; } },
+  { family: "cityStationCount", rel: 0.62, thresholds: [5, 10, 20, 40],
+    value: function (s) { return s.cityStations; },
+    text: function (t) { return "同じ市区町村に駅が" + t + "駅以上ありますか？"; } },
+  { family: "lineStationCount", rel: 0.62, thresholds: [20, 30, 50, 80],
+    value: function (s) { return s.lineStations; },
+    text: function (t) { return "乗り入れている路線に、駅数が" + t + "以上ある長い路線がありますか？"; } }
+];
+
+/* Variant groups: related wordings of one kind of question. Only the
+   single most informative wording is ever asked, once. */
+var VARIANT_GROUPS = [
+  { family: "jr", variants: [
+    { text: "JRの路線が乗り入れている駅ですか？", rel: 0.93, test: function (s) { return s.isJR; } },
+    { text: "JRだけの駅ですか？（私鉄・地下鉄は乗り入れていない）", rel: 0.88, test: function (s) { return s.jrOnly; } }
+  ] },
+  { family: "seaSide", variants: [
+    { text: "太平洋に面した都道府県にある駅ですか？", rel: 0.78, test: function (s) { return !!PACIFIC_PREFS[s.pref]; } },
+    { text: "日本海・オホーツク海に面した道府県にある駅ですか？", rel: 0.78, test: function (s) { return !!SEAJAPAN_PREFS[s.pref]; } },
+    { text: "海に面していない県にある駅ですか？", rel: 0.85, test: function (s) { return !!INLAND_PREFS[s.pref]; } }
+  ] },
+  { family: "cityStatus", variants: [
+    { text: "都道府県庁がある市区町村にある駅ですか？", rel: 0.76, test: function (s) { return CAPITALS[s.pref - 1] === s.cityName; } },
+    { text: "政令指定都市にある駅ですか？", rel: 0.80, test: function (s) { return SEIREI.indexOf(s.cityName) >= 0; } },
+    { text: "東京23区のどれかにある駅ですか？", rel: 0.94, test: function (s) { return s.pref === 13 && /区$/.test(s.cityName); } }
+  ] },
+  { family: "namePlace", variants: [
+    { text: "駅名に、所在地の市区町村名が入っていますか？", rel: 0.90, test: function (s) { return s.nameHasCity; } },
+    { text: "駅名は、所在地の市区町村名と同じですか？（「市」などは除く）", rel: 0.92, test: function (s) { return s.nameEqCity; } },
+    { text: "駅名に、所在地の都道府県名が入っていますか？", rel: 0.92, test: function (s) { return s.nameHasPref; } }
+  ] },
+  { family: "terminal", variants: [
+    { text: "始発・終点になる路線がある駅ですか？", rel: 0.72, test: function (s) { return s.terminal; } }
+  ] },
+  { family: "dupName", variants: [
+    { text: "同じ名前の駅が、ほかの場所にもありますか？", rel: 0.65, test: function (s) { return s.dupName; } }
+  ] }
+];
+VARIANT_GROUPS.forEach(function (g) {
+  g.variants.forEach(function (v) {
+    v.idx = [];
+    for (var i = 0; i < N; i++) if (v.test(STATIONS[i])) v.idx.push(i);
+  });
 });
 
-/* Early questions stay general (region / operator), specific ones
-   (city, line, name) take over as the posterior narrows. */
-function stageFactor(kind, qnum) {
+/* Early questions stay general; specific list questions (city, line,
+   individual characters) take over as the posterior narrows. */
+var GENERAL_FAMILIES = { regionSet:1, jr:1, kanaRowSet:1, northOf:1, westOf:1, seaSide:1,
+  nameLen:1, kanaLen:1, vehicleSet:1, scriptSet:1, kanaFeatureSet:1, transfer:1,
+  citySuffixSet:1, cityStatus:1 };
+var VERYSPEC_FAMILIES = { citySet:1, lineSet:1, lineNameFormSet:1, cityStationCount:1, lineStationCount:1 };
+function stageFactor(family, qnum) {
   if (qnum <= 3) {
-    if (kind === "region" || kind === "pref" || kind === "op") return 1;
-    return 0.35;
+    if (GENERAL_FAMILIES[family]) return 1;
+    return VERYSPEC_FAMILIES[family] ? 0.3 : 0.45;
   }
   if (qnum <= 6) {
-    if (kind === "name" || kind === "kana" || kind === "namechar") return 0.6;
-    if (kind === "geo") return 0.7;
-    return 1;
+    if (VERYSPEC_FAMILIES[family]) return 0.5;
+    if (!GENERAL_FAMILIES[family]) return 0.75;
   }
   return 1;
 }
 
+/* Pattern groups: families that feel like the same kind of question
+   (the characters of the station name, the sounds of its reading,
+   where it is, how long names are, which lines serve it, ...).
+   Each family is asked at most once, and on top of that a family
+   whose pattern group has already been used is discounted, most
+   strongly right after a question from the same group. So the game
+   never runs through a series like "first character? last
+   character? second character?" or "region? prefecture? north of
+   ...? west of ...?" back to back: a different kind of question
+   comes next unless the same-pattern one is far more informative. */
+var PATTERN_GROUP = {
+  regionSet: "geo", prefSet: "geo", northOf: "geo", westOf: "geo",
+  distanceRef: "geo", seaSide: "geo",
+  citySet: "city", cityFirstSet: "city", citySuffixSet: "city",
+  cityContainsSet: "city", cityStatus: "city", cityStationCount: "city",
+  nameFirstSet: "nameChar", nameSecondSet: "nameChar",
+  nameThirdSet: "nameChar", nameLastSet: "nameChar",
+  nameContainsSet: "nameChar", scriptSet: "nameChar", namePlace: "nameChar",
+  kanaRowSet: "kana", kanaSecondSet: "kana", kanaThirdSet: "kana",
+  kanaLastSet: "kana", kanaContainsSet: "kana", kanaFeatureSet: "kana",
+  nameLen: "length", kanaLen: "length", cityLen: "length",
+  jr: "line", vehicleSet: "line", lineSet: "line",
+  lineNameContainsSet: "line", lineNameFormSet: "line",
+  lineStationCount: "line", transfer: "line", terminal: "line",
+  dupName: "misc"
+};
+
+/* Precompute integer codes for every family value so that scoring a
+   question is typed-array arithmetic, not string-key hashing. */
+STATIONS.forEach(function (s, i) { s.idx = i; });
+CAT_FAMILIES.forEach(function (fam) {
+  var codeOf = {}, labels = [], codes = new Int32Array(N);
+  for (var i = 0; i < N; i++) {
+    var v = fam.value(STATIONS[i]);
+    if (v === null || v === undefined) { codes[i] = -1; continue; }
+    if (!(v in codeOf)) { codeOf[v] = labels.length; labels.push(v); }
+    codes[i] = codeOf[v];
+  }
+  fam.codes = codes; fam.labels = labels;
+});
+MULTI_FAMILIES.forEach(function (fam) {
+  var codeOf = {}, labels = [], valueCodes = new Array(N);
+  for (var i = 0; i < N; i++) {
+    var vals = fam.values(STATIONS[i]), arr = new Int32Array(vals.length);
+    for (var k = 0; k < vals.length; k++) {
+      var v = vals[k];
+      if (!(v in codeOf)) { codeOf[v] = labels.length; labels.push(fam.label ? fam.label(v) : v); }
+      arr[k] = codeOf[v];
+    }
+    valueCodes[i] = arr;
+  }
+  fam.valueCodes = valueCodes; fam.labels = labels;
+});
+THRESHOLD_FAMILIES.forEach(function (fam) {
+  var values = new Int32Array(N), max = 0;
+  for (var i = 0; i < N; i++) {
+    values[i] = fam.value(STATIONS[i]);
+    if (values[i] > max) max = values[i];
+  }
+  fam.values = values; fam.maxValue = max;
+});
+var REF_DIST2 = REFS.map(function (r) {
+  var arr = new Float32Array(N);
+  for (var i = 0; i < N; i++) {
+    var dy = (STATIONS[i].lat - r.lat) * 111, dx = (STATIONS[i].lng - r.lng) * 91;
+    arr[i] = dx * dx + dy * dy;
+  }
+  return arr;
+});
+
+/* Greedy group of value codes whose combined mass is closest to half. */
+function greedyGroup(agg, total, maxItems) {
+  var order = [];
+  for (var c = 0; c < agg.length; c++) if (agg[c] > 0) order.push(c);
+  order.sort(function (a, b) { return agg[b] - agg[a]; });
+  var chosen = [], sum = 0;
+  for (var i = 0; i < order.length && chosen.length < maxItems; i++) {
+    var m = agg[order[i]];
+    if (!chosen.length || Math.abs((sum + m) / total - 0.5) < Math.abs(sum / total - 0.5)) {
+      chosen.push(order[i]);
+      sum += m;
+    }
+  }
+  return { chosen: chosen, mass: sum };
+}
+function listReliability(rel, count) {
+  /* scanning a long list is slightly less reliable */
+  return Math.max(0.6, rel - 0.008 * Math.max(0, count - 3));
+}
+
 function pickQuestion(weights, asked, qnum) {
-  var total = 0, i;
+  var total = 0, i, j, k;
   for (i = 0; i < N; i++) total += weights[i];
+  var cutoff = total * 1e-10;
   var best = null;
-  function consider(id, text, reliability, kind, p, test) {
-    if (asked[id]) return;
-    var score = infoGain(p, reliability) * stageFactor(kind, qnum);
+  /* asked maps family -> question number it was asked at; count how
+     often each pattern group has been used and when it last was. */
+  var groupCount = {}, groupLast = {};
+  Object.keys(asked).forEach(function (id) {
+    var g = PATTERN_GROUP[id];
+    if (!g) return;
+    groupCount[g] = (groupCount[g] || 0) + 1;
+    var when = typeof asked[id] === "number" ? asked[id] : 0;
+    if (when > (groupLast[g] || 0)) groupLast[g] = when;
+  });
+  function patternFactor(family) {
+    var g = PATTERN_GROUP[family];
+    if (!g) return 1;
+    var c = groupCount[g] || 0;
+    if (!c) return 1;
+    var f = Math.pow(0.82, c);
+    if (groupLast[g] === qnum - 1) f *= 0.55;
+    return f;
+  }
+  function consider(family, text, reliability, p, test) {
+    if (asked[family]) return;
+    var score = infoGain(p, reliability) * stageFactor(family, qnum) *
+                patternFactor(family);
     if (score <= 0.004) return;
     if (!best || score > best.score) {
-      best = { id: id, text: text, reliability: reliability, kind: kind, p: p, test: test, score: score };
+      best = { id: family, family: family, text: text, reliability: reliability,
+               kind: family, p: p, test: test, score: score };
     }
   }
-  FIXED.forEach(function (q) {
-    var sum = 0;
-    for (var j = 0; j < q.idx.length; j++) sum += weights[q.idx[j]];
-    consider(q.id, q.text, q.reliability, q.kind, sum / total, q.test);
+
+  CAT_FAMILIES.forEach(function (fam) {
+    if (asked[fam.family]) return;
+    var agg = new Float64Array(fam.labels.length), codes = fam.codes;
+    for (i = 0; i < N; i++) {
+      var w = weights[i];
+      if (w < cutoff) continue;
+      var c = codes[i];
+      if (c >= 0) agg[c] += w;
+    }
+    var g = greedyGroup(agg, total, fam.max);
+    if (!g.chosen.length) return;
+    var mark = new Uint8Array(fam.labels.length);
+    g.chosen.forEach(function (c) { mark[c] = 1; });
+    consider(fam.family,
+      fam.text(g.chosen.map(function (c) { return fam.labels[c]; })),
+      listReliability(fam.rel, g.chosen.length), g.mass / total,
+      (function (fam, mark) {
+        return function (s) { return !!mark[fam.codes[s.idx]]; };
+      })(fam, mark));
   });
-  /* dynamic aggregates in one pass over stations that still matter */
-  var prefAgg = new Float64Array(48), cityAgg = new Float64Array(CITIES.length),
-      lineAgg = new Float64Array(LINE_ROWS.length),
-      latAgg = new Float64Array(140), lngAgg = new Float64Array(140),
-      kanaFirstAgg = {}, kanaLastAgg = {}, nameCharAgg = {};
-  var cutoff = total * 1e-10;
-  for (i = 0; i < N; i++) {
-    var w = weights[i];
-    if (w < cutoff) continue;
-    var s = STATIONS[i];
-    prefAgg[s.pref] += w;
-    cityAgg[s.city] += w;
-    if (s.latBin >= 0 && s.latBin < 140) latAgg[s.latBin] += w;
-    if (s.lngBin >= 0 && s.lngBin < 140) lngAgg[s.lngBin] += w;
-    for (var j = 0; j < s.lines.length; j++) lineAgg[s.lines[j]] += w;
-    kanaFirstAgg[s.kanaFirst] = (kanaFirstAgg[s.kanaFirst] || 0) + w;
-    kanaLastAgg[s.kanaLast] = (kanaLastAgg[s.kanaLast] || 0) + w;
-    for (var c = 0; c < s.nameChars.length; c++) {
-      var ch = s.nameChars[c];
-      nameCharAgg[ch] = (nameCharAgg[ch] || 0) + w;
+
+  MULTI_FAMILIES.forEach(function (fam) {
+    if (asked[fam.family]) return;
+    var agg = new Float64Array(fam.labels.length), valueCodes = fam.valueCodes;
+    for (i = 0; i < N; i++) {
+      var w = weights[i];
+      if (w < cutoff) continue;
+      var vals = valueCodes[i];
+      for (k = 0; k < vals.length; k++) agg[vals[k]] += w;
+    }
+    var g = greedyGroup(agg, total, fam.max);
+    if (!g.chosen.length) return;
+    var mark = new Uint8Array(fam.labels.length);
+    g.chosen.forEach(function (c) { mark[c] = 1; });
+    var test = (function (fam, mark) {
+      return function (s) {
+        var vals = fam.valueCodes[s.idx];
+        for (var k2 = 0; k2 < vals.length; k2++) if (mark[vals[k2]]) return true;
+        return false;
+      };
+    })(fam, mark);
+    var mass = 0;
+    for (i = 0; i < N; i++) if (weights[i] >= cutoff && test(STATIONS[i])) mass += weights[i];
+    consider(fam.family,
+      fam.text(g.chosen.map(function (c) { return fam.labels[c]; })),
+      listReliability(fam.rel, g.chosen.length), mass / total, test);
+  });
+
+  THRESHOLD_FAMILIES.forEach(function (fam) {
+    if (asked[fam.family]) return;
+    var agg = new Float64Array(fam.maxValue + 1), values = fam.values;
+    for (i = 0; i < N; i++) {
+      var w = weights[i];
+      if (w >= cutoff) agg[values[i]] += w;
+    }
+    var suffix = new Float64Array(fam.maxValue + 2);
+    for (j = fam.maxValue; j >= 0; j--) suffix[j] = suffix[j + 1] + agg[j];
+    var bestT = null;
+    fam.thresholds.forEach(function (t) {
+      var p = (t <= fam.maxValue ? suffix[t] : 0) / total, ig = infoGain(p, fam.rel);
+      if (!bestT || ig > bestT.ig) bestT = { t: t, p: p, ig: ig };
+    });
+    if (!bestT) return;
+    consider(fam.family, fam.text(bestT.t), fam.rel, bestT.p,
+      (function (fam, t) {
+        return function (s) { return fam.values[s.idx] >= t; };
+      })(fam, bestT.t));
+  });
+
+  VARIANT_GROUPS.forEach(function (g) {
+    if (asked[g.family]) return;
+    var bestV = null;
+    g.variants.forEach(function (v) {
+      var mass = 0;
+      for (var k2 = 0; k2 < v.idx.length; k2++) mass += weights[v.idx[k2]];
+      var p = mass / total, ig = infoGain(p, v.rel);
+      if (!bestV || ig > bestV.ig) bestV = { v: v, p: p, ig: ig };
+    });
+    if (bestV) consider(g.family, bestV.v.text, bestV.v.rel, bestV.p, bestV.v.test);
+  });
+
+  /* geographic reference questions, one north and one west at most;
+     the fraction is approximated from 0.25-degree bins for scoring,
+     the exact test is used when applying the answer */
+  if (!asked.northOf || !asked.westOf) {
+    var latAgg = new Float64Array(140), lngAgg = new Float64Array(140);
+    for (i = 0; i < N; i++) {
+      var w2 = weights[i];
+      if (w2 < cutoff) continue;
+      var s = STATIONS[i];
+      if (s.latBin >= 0 && s.latBin < 140) latAgg[s.latBin] += w2;
+      if (s.lngBin >= 0 && s.lngBin < 140) lngAgg[s.lngBin] += w2;
+    }
+    var latSuffix = new Float64Array(141), lngPrefix = new Float64Array(141);
+    for (i = 139; i >= 0; i--) latSuffix[i] = latSuffix[i + 1] + latAgg[i];
+    for (i = 0; i < 140; i++) lngPrefix[i + 1] = lngPrefix[i] + lngAgg[i];
+    REFS.forEach(function (r) {
+      var tN = r.lat + 0.05, binN = Math.floor((tN - 20) / 0.25);
+      var fracN = (20 + (binN + 1) * 0.25 - tN) / 0.25;
+      var north = latSuffix[binN + 1] + latAgg[binN] * fracN;
+      var tW = r.lng - 0.05, binW = Math.floor((tW - 120) / 0.25);
+      var fracW = (tW - (120 + binW * 0.25)) / 0.25;
+      var west = lngPrefix[binW] + lngAgg[binW] * fracW;
+      consider("northOf", r.city + "より北にある駅ですか？", 0.72, north / total,
+        (function (r) { return function (s) { return s.lat > r.lat + 0.05; }; })(r));
+      consider("westOf", r.city + "より西にある駅ですか？", 0.72, west / total,
+        (function (r) { return function (s) { return s.lng < r.lng - 0.05; }; })(r));
+    });
+  }
+
+  /* one distance question: reference city and radius bisecting mass */
+  if (!asked.distanceRef) {
+    var radii = [30, 50, 80, 120, 200, 300, 500];
+    var radii2 = radii.map(function (R) { return R * R; });
+    var bestD = null;
+    REFS.forEach(function (r, ri) {
+      var dist2 = REF_DIST2[ri], buckets = new Float64Array(radii.length);
+      for (var i2 = 0; i2 < N; i2++) {
+        var w3 = weights[i2];
+        if (w3 < cutoff) continue;
+        var d2 = dist2[i2];
+        for (var b = 0; b < radii2.length; b++) {
+          if (d2 <= radii2[b]) { buckets[b] += w3; break; }
+        }
+      }
+      var mass = 0;
+      for (var b2 = 0; b2 < radii.length; b2++) {
+        mass += buckets[b2];
+        var p = mass / total, ig = infoGain(p, 0.68);
+        if (!bestD || ig > bestD.ig) bestD = { r: r, ri: ri, R: radii[b2], p: p, ig: ig };
+      }
+    });
+    if (bestD) {
+      consider("distanceRef",
+        bestD.r.city + "からおよそ" + bestD.R + "km以内にある駅ですか？",
+        0.68, bestD.p,
+        (function (ri, R) {
+          return function (s) { return REF_DIST2[ri][s.idx] <= R * R; };
+        })(bestD.ri, bestD.R));
     }
   }
-  for (var p = 1; p <= 47; p++) (function (p) {
-    consider("pref:" + p, PREFS[p - 1] + "にある駅ですか？", 0.96, "pref", prefAgg[p] / total,
-      function (s) { return s.pref === p; });
-  })(p);
-  for (var c2 = 0; c2 < CITIES.length; c2++) (function (c2) {
-    if (cityAgg[c2] <= 0) return;
-    consider("city:" + c2, CITIES[c2] + "にある駅ですか？", 0.90, "city", cityAgg[c2] / total,
-      function (s) { return s.city === c2; });
-  })(c2);
-  for (var l = 0; l < LINE_ROWS.length; l++) (function (l) {
-    if (lineAgg[l] <= 0) return;
-    consider("line:" + l, "「" + LINE_ROWS[l].name + "」が通っている駅ですか？", 0.88, "line", lineAgg[l] / total,
-      function (s) { return s.lines.indexOf(l) >= 0; });
-  })(l);
-  Object.keys(kanaFirstAgg).forEach(function (k) {
-    consider("kana1:" + k, "駅名の読みは「" + k + "」で始まりますか？", 0.90, "kana", kanaFirstAgg[k] / total,
-      function (s) { return s.kanaFirst === k; });
-  });
-  Object.keys(kanaLastAgg).forEach(function (k) {
-    consider("kanaL:" + k, "駅名の読みは「" + k + "」で終わりますか？", 0.90, "kana", kanaLastAgg[k] / total,
-      function (s) { return s.kanaLast === k; });
-  });
-  Object.keys(nameCharAgg).forEach(function (ch) {
-    consider("namechar:" + ch, "駅名に「" + ch + "」という字が入っていますか？", 0.97, "namechar", nameCharAgg[ch] / total,
-      function (s) { return s.name.indexOf(ch) >= 0; });
-  });
-  /* geographic reference questions; the fraction north/west of each
-     reference city is approximated from 0.25-degree bins (exact test is
-     still used when applying the answer). */
-  var latSuffix = new Float64Array(141), lngPrefix = new Float64Array(141);
-  for (i = 139; i >= 0; i--) latSuffix[i] = latSuffix[i + 1] + latAgg[i];
-  for (i = 0; i < 140; i++) lngPrefix[i + 1] = lngPrefix[i] + lngAgg[i];
-  REFS.forEach(function (r) {
-    var tN = r.lat + 0.05, binN = Math.floor((tN - 20) / 0.25);
-    var fracN = (20 + (binN + 1) * 0.25 - tN) / 0.25;
-    var north = latSuffix[binN + 1] + latAgg[binN] * fracN;
-    var tW = r.lng - 0.05, binW = Math.floor((tW - 120) / 0.25);
-    var fracW = (tW - (120 + binW * 0.25)) / 0.25;
-    var west = lngPrefix[binW] + lngAgg[binW] * fracW;
-    consider("geoN:" + r.city, r.city + "より北にある駅ですか？", 0.72, "geo", north / total,
-      function (s) { return s.lat > r.lat + 0.05; });
-    consider("geoW:" + r.city, r.city + "より西にある駅ですか？", 0.72, "geo", west / total,
-      function (s) { return s.lng < r.lng - 0.05; });
-  });
   return best;
 }
 
@@ -551,7 +926,9 @@ function nextQuestion() {
   var q = pickQuestion(state.weights, state.asked, state.qnum);
   if (!q) { showGuess(stats(state.weights).top); return; }
   state.current = q;
-  $("question-text").textContent = q.text;
+  var qt = $("question-text");
+  qt.textContent = q.text;
+  qt.style.fontSize = q.text.length > 55 ? "1.12rem" : q.text.length > 38 ? "1.3rem" : "";
   $("q-count").textContent = "質問 " + state.qnum;
   setMood(state.qnum % 4 === 0 ? "think" : "smile");
 }
@@ -563,7 +940,7 @@ function answer(ansKey) {
     qnum: state.qnum, wrongGuesses: state.wrongGuesses,
     nextGuessAt: state.nextGuessAt
   });
-  state.asked[state.current.id] = true;
+  state.asked[state.current.id] = state.qnum;
   applyAnswer(state.weights, state.current, ansKey);
   var st = stats(state.weights), q = state.qnum;
   var confident = (st.topProb >= 0.85 && q >= 7) || st.effN < 1.15;
